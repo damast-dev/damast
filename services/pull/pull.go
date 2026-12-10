@@ -16,7 +16,9 @@ import (
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
+	access_model "forgejo.org/models/perm/access"
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/container"
@@ -28,6 +30,7 @@ import (
 	"forgejo.org/modules/process"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/sync"
+	"forgejo.org/modules/util/donotpanic"
 	app_context "forgejo.org/services/context"
 	issue_service "forgejo.org/services/issue"
 	notify_service "forgejo.org/services/notify"
@@ -268,13 +271,13 @@ func checkForInvalidation(ctx context.Context, requests issues_model.PullRequest
 	if err != nil {
 		return fmt.Errorf("GetRepositoryByIDCtx: %w", err)
 	}
-	go func() {
+	go donotpanic.SafeFunc(func() {
 		// FIXME: graceful: We need to tell the manager we're doing something...
 		err := InvalidateCodeComments(ctx, requests, doer, repo, newCommitID)
 		if err != nil {
 			log.Error("PullRequestList.InvalidateCodeComments: %v", err)
 		}
-	}()
+	})
 	return nil
 }
 
@@ -283,7 +286,7 @@ func checkForInvalidation(ctx context.Context, requests issues_model.PullRequest
 func AddTestPullRequestTask(ctx context.Context, doer *user_model.User, repoID int64, branch string, isSync bool, oldCommitID, newCommitID string, timeNano int64) {
 	description := fmt.Sprintf("AddTestPullRequestTask [head_repo_id: %d, head_branch: %s]: only pull requests created before nano time %d will be considered", repoID, branch, timeNano)
 	log.Trace(description)
-	go graceful.GetManager().RunWithShutdownContext(func(shutdownCtx context.Context) {
+	go graceful.GetManager().SafeRunWithShutdownContext(func(shutdownCtx context.Context) {
 		// make it a process to allow for cancellation (especially during integration tests where no global shutdown happens)
 		ctx, _, finished := process.GetManager().AddContext(shutdownCtx, description)
 		defer finished()
@@ -439,6 +442,30 @@ func PushToBaseRepo(ctx context.Context, pr *issues_model.PullRequest) (err erro
 		return err
 	}
 	baseRepoPath := pr.BaseRepo.RepoPath()
+
+	if err := pr.LoadIssue(ctx); err != nil {
+		log.Error("Unable to load issue for PR[%d] Error: %v", pr.ID, err)
+		return err
+	}
+	if err := pr.Issue.LoadPoster(ctx); err != nil {
+		log.Error("Unable to load issue poster for PR[%d] Error: %v", pr.ID, err)
+		return err
+	}
+	if pr.Issue.Poster == nil {
+		// PR poster is (ghost); no permission to keep updating its contents in the base repo.
+		log.Debug("PR[%d] is not updating its contents in the base repository because the poster is nil", pr.ID)
+		return nil
+	}
+
+	// Before we push the contents of the head repository into the base repository, ensure that the owner of the PR
+	// still has visibility into the head repository.
+	if perm, err := access_model.GetUserRepoPermission(ctx, pr.HeadRepo, pr.Issue.Poster); err != nil {
+		log.Error("Unable to load permissions for PR author to head repository for PR[%d] Error: %v", pr.ID, err)
+		return err
+	} else if !perm.CanRead(unit.TypeCode) {
+		log.Debug("PR[%d] is not updating its contents in the base repository because the poster does not have code read access to the head repository", pr.ID)
+		return nil
+	}
 
 	baseRepo, err := git.OpenRepository(ctx, baseRepoPath)
 	if err != nil {
@@ -747,12 +774,6 @@ func GetSquashMergeCommitMessages(ctx context.Context, pr *issues_model.PullRequ
 	}
 
 	return stringBuilder.String()
-}
-
-// GetIssuesLastCommitStatus returns a map of issue ID to the most recent commit's latest status
-func GetIssuesLastCommitStatus(ctx context.Context, issues issues_model.IssueList) (map[int64]*git_model.CommitStatus, error) {
-	_, lastStatus, err := GetIssuesAllCommitStatus(ctx, issues)
-	return lastStatus, err
 }
 
 // GetIssuesAllCommitStatus returns a map of issue ID to a list of all statuses for the most recent commit as well as a map of issue ID to only the commit's latest status
