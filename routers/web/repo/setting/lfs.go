@@ -27,6 +27,7 @@ import (
 	"forgejo.org/modules/storage"
 	"forgejo.org/modules/typesniffer"
 	"forgejo.org/modules/util"
+	"forgejo.org/modules/util/donotpanic"
 	"forgejo.org/services/context"
 )
 
@@ -430,11 +431,16 @@ func LFSPointerFiles(ctx *context.Context) {
 	ctx.Data["PageIsSettingsLFS"] = true
 	ctx.Data["LFSFilesLink"] = ctx.Repo.RepoLink + "/settings/lfs"
 
+	if ctx.Repo.GitRepo == nil {
+		ctx.NotFound("LFSPointerFiles", nil)
+		return
+	}
+
 	var err error
 	err = func() error {
 		pointerChan := make(chan lfs.PointerBlob)
 		errChan := make(chan error, 1)
-		go lfs.SearchPointerBlobs(ctx, ctx.Repo.GitRepo, pointerChan, errChan)
+		go donotpanic.SafeFunc(func() { lfs.SearchPointerBlobs(ctx, ctx.Repo.GitRepo, pointerChan, errChan) })
 
 		numPointers := 0
 		var numAssociated, numNoExist, numAssociatable int
