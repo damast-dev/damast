@@ -16,3 +16,40 @@ rules:
     message: >
       switch has a case block with no content. This is treated as "break" by Go, but developers may confuse it for
       "fallthrough".  To fix this error, disambiguate by using "break" or "fallthrough".
+  - id: unsafe-goroutine
+    patterns:
+      - pattern: |-
+          go $X(...)
+      - pattern-not: |
+          go graceful.GetManager().SafeRunWithShutdownContext(...)
+      - pattern-not: |
+          go donotpanic.SafeFunc(...)
+      - pattern-not: |
+          go func(...) {
+            donotpanic.SafeFunc(...)
+          }(...)
+      - pattern-not: |
+          go func(...) {
+            defer func() {
+              ...
+              recover()
+              ...
+            }()
+            ...
+          }(...)
+      # Starting up a work queue is safe because the startup code runs at init-time, where a panic causing a server
+      # process crash is an OK outcome.  WorkerPoolQueue.safeHandler handles individual queue items (which would then
+      # relate to user data) with recovery safety.
+      - pattern-not: |
+          go graceful.GetManager().RunWithCancel(($ARG : *queue.WorkerPoolQueue))
+    paths:
+      exclude:
+        - /cmd              # CLI tooling is fine to panic
+        - /routers/install  # service crash during installation wouldn't be availability-disrupting
+    languages:
+      - go
+    severity: ERROR
+    message: >
+      Spawning a goroutine without a `recover()` within it introduces a risk where any panic in the goroutine will cause
+      a server process crash.  To fix this, add a recover block, use `donotpanic.SafeFunc`, or use
+      `graceful.GetManager().SafeRunWithShutdownContext()`.
