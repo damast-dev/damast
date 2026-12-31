@@ -13,10 +13,14 @@ import (
 
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/git/pipeline"
+	"forgejo.org/modules/util/donotpanic"
 )
 
 // SearchPointerBlobs scans the whole repository for LFS pointer files
 func SearchPointerBlobs(ctx context.Context, repo *git.Repository, pointerChan chan<- PointerBlob, errChan chan<- error) {
+	defer close(pointerChan)
+	defer close(errChan)
+
 	basePath := repo.Path
 
 	catFileCheckReader, catFileCheckWriter := io.Pipe()
@@ -30,20 +34,17 @@ func SearchPointerBlobs(ctx context.Context, repo *git.Repository, pointerChan c
 
 	// 4. Take the output of cat-file --batch and check if each file in turn
 	// to see if they're pointers to files in the LFS store
-	go createPointerResultsFromCatFileBatch(ctx, catFileBatchReader, &wg, pointerChan)
+	go donotpanic.SafeFunc(func() { createPointerResultsFromCatFileBatch(ctx, catFileBatchReader, &wg, pointerChan) })
 
 	// 3. Take the shas of the blobs and batch read them
-	go pipeline.CatFileBatch(ctx, shasToBatchReader, catFileBatchWriter, &wg, basePath)
+	go donotpanic.SafeFunc(func() { pipeline.CatFileBatch(ctx, shasToBatchReader, catFileBatchWriter, &wg, basePath) })
 
 	// 2. From the provided objects restrict to blobs <1k
-	go pipeline.BlobsLessThan1024FromCatFileBatchCheck(catFileCheckReader, shasToBatchWriter, &wg)
+	go donotpanic.SafeFunc(func() { pipeline.BlobsLessThan1024FromCatFileBatchCheck(catFileCheckReader, shasToBatchWriter, &wg) })
 
 	// 1. Run batch-check on all objects in the repository
-	go pipeline.CatFileBatchCheckAllObjects(ctx, catFileCheckWriter, &wg, basePath, errChan)
+	go donotpanic.SafeFunc(func() { pipeline.CatFileBatchCheckAllObjects(ctx, catFileCheckWriter, &wg, basePath, errChan) })
 	wg.Wait()
-
-	close(pointerChan)
-	close(errChan)
 }
 
 func createPointerResultsFromCatFileBatch(ctx context.Context, catFileBatchReader *io.PipeReader, wg *sync.WaitGroup, pointerChan chan<- PointerBlob) {
